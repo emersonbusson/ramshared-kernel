@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Author: Emerson Busson
+# Email: emersonbusson@gmail.com
+# GitHub: https://github.com/emersonbusson
+# LinkedIn: https://www.linkedin.com/in/emersonbusson
+# Source: https://github.com/emersonbusson/ramshared-kernel
+# File: drivers/block/ramshared/Kconfig
+
+config BLK_DEV_RAMSHARED
+	tristate "RamShared experimental PCI storage aperture"
+	depends on BLOCK && PCI && MMU
+	help
+	  Expose a dedicated PCI memory aperture as a volatile block device.
+	  The driver requires explicit identification of the storage device.
+	  Leave disabled on display adapters or devices with an unknown BAR0.
+	  See Documentation/block/ramshared.rst.

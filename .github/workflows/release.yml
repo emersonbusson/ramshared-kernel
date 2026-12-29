@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Author: Emerson Busson
+# Email: emersonbusson@gmail.com
+# GitHub: https://github.com/emersonbusson
+# LinkedIn: https://www.linkedin.com/in/emersonbusson
+# Source: https://github.com/emersonbusson/ramshared-kernel
+# File: .github/workflows/release.yml
+
+name: Kernel CI and release
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v[1-9]*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify sources and version
+        id: version
+        run: |
+          set -euo pipefail
+          make check
+          python3 - <<'PY'
+          from pathlib import Path
+          from subprocess import check_output
+          reference = Path("README.md").read_text().splitlines()[2:7]
+          keys = ["Author", "Email", "GitHub", "LinkedIn", "Source"]
+          assert [line.split(":")[0] for line in reference] == keys
+          for path in check_output(["git", "ls-files", "-z"]).decode().split("\0")[:-1]:
+              header = Path(path).read_text().splitlines()[:12]
+              for field in reference + ["File: " + path]:
+                  if sum(line.lstrip(" #*") == field for line in header) != 1:
+                      raise SystemExit(f"Missing or duplicate project metadata in {path}")
+          PY
+          version=$(awk '$2=="RAMSHARED_DRIVER_VERSION" {gsub(/"/, "", $3); print $3}' drivers/block/ramshared/ramshared.h)
+          [[ "$version" =~ ^[1-9][0-9]*\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          grep -Fq "## [$version] -" CHANGELOG.md
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" == "v$version" ]]
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build and verify module metadata
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq linux-headers-generic-hwe-24.04 kmod
+          headers=$(find /usr/src -maxdepth 1 -type d -name 'linux-headers-*-generic' | sort -V | tail -1)
+          test -s "$headers/Module.symvers"
+          make -j2 W=1 KDIR="$headers"
+          test "$(modinfo -F version drivers/block/ramshared/ramshared.ko)" = "$VERSION"
+
+  release:
+    needs: check
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency: ramshared-kernel-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Publish a new source version from main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          main=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$sha" != "$main" ]]; then
+            echo 'A newer commit is on main. Skipping this release.'
+            exit 0
+          fi
+          tag="v$VERSION"
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$tag" <<< "$tags"; then
+            echo "$tag is already published."
+            exit 0
+          fi
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            test "$(git rev-parse "$tag^{commit}")" = "$sha"
+          fi
+          archive="ramshared-kernel-$VERSION.tar.gz"
+          git archive --format=tar --prefix="ramshared-kernel-$VERSION/" "$sha" | gzip -n > "$archive"
+          sha256sum "$archive" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          gh release create "$tag" --target "$sha" --title "RamShared Kernel $tag" \
+            --notes "Linux module sources for $tag. Verify SHA256SUMS.txt before extraction. The PCI driver is experimental. See the driver guide for hardware requirements." \
+            "$archive" SHA256SUMS.txt
