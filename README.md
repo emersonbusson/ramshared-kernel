@@ -24,9 +24,16 @@ The source checks require Python 3 and run without hardware.
 
 ```sh
 make check
-make KDIR=/path/to/kernel/build
+mkdir -p "$HOME/.cache"
+flock -x "$HOME/.cache/wsl-build.lock" make KDIR=/path/to/kernel/build
 modinfo drivers/block/ramshared/ramshared.ko
 ```
+
+On a shared WSL VM, run only one build at a time across projects.
+Check active processes and containers first. Wait for any build that started
+outside the lock. Use the same Linux account and lock file for every build,
+including container builds launched in the foreground from the host.
+Keep the lock file in place when the command finishes.
 
 The build creates a module and leaves it unloaded. Compile results do not
 establish hardware compatibility, reset recovery or throughput.
